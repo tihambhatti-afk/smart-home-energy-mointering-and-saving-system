@@ -1,0 +1,8 @@
+// Copy to config.h and fill in. config.h is git-ignored so secrets never reach GitHub.
+#pragma once
+#define WIFI_SSID     "your-wifi-name"
+#define WIFI_PASSWORD "your-wifi-password"
+#define SERVER_HOST   "your-app.onrender.com"   // no https://
+#define SERVER_PORT   443
+#define API_KEY       "dev_xxxxxxxxxxxxxxxx"    // shown once when you add a device
+#define SEND_INTERVAL_MS 2000

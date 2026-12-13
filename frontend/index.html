@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watt Watch – Home energy monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Manrope:wght@400;600;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--ground:#E9EEF1;--panel:#fff;--ink:#12202B;--muted:#586875;--teal:#0E5A63;--amber:#D68A00;--alert:#B3261E;--line:#CBD5DC;--ok:#2E7D4F}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif}
+h1,h2,h3{margin:0;line-height:1.2}
+h2{font-size:1.1rem}
+button,input,select{font:inherit}
+:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+header{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;justify-content:space-between;padding:.9rem 1.25rem;background:var(--ink);color:#fff}
+header h1{font-size:1.15rem;font-weight:800}
+header .who{display:flex;gap:.75rem;align-items:center;font-size:.9rem}
+main{max-width:1100px;margin:0 auto;padding:1.25rem}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1.1rem 1.25rem;margin-bottom:1rem}
+.row{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center}
+.grid{display:grid;gap:1rem;grid-template-columns:minmax(260px,340px) 1fr}
+@media(max-width:800px){.grid{grid-template-columns:1fr}}
+button{border:0;border-radius:6px;padding:.5rem .95rem;background:var(--teal);color:#fff;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;color:inherit;border:1px solid currentColor}
+button.danger{background:var(--alert)}
+input,select{border:1px solid var(--line);border-radius:6px;padding:.5rem .6rem;background:#fff;min-width:0}
+label{display:flex;flex-direction:column;gap:.2rem;font-size:.85rem;color:var(--muted);font-weight:600}
+.auth{max-width:380px;margin:8vh auto}
+.auth form{display:flex;flex-direction:column;gap:.8rem;margin-top:1rem}
+.err{color:var(--alert);font-size:.9rem;min-height:1.3em}
+.pill{display:inline-block;padding:.1rem .6rem;border-radius:99px;font-size:.8rem;font-weight:700;color:#fff;background:var(--muted)}
+.pill.on{background:var(--ok)}.pill.off{background:var(--alert)}
+.banner{background:#FBE9E7;border:1px solid var(--alert);color:#6B1410;border-radius:10px;padding:.8rem 1rem;margin-bottom:1rem}
+.banner .row{justify-content:space-between;margin:.25rem 0}
+.gauge{text-align:center}
+.gauge svg{width:100%;max-width:300px}
+.gauge .big{font-size:2.6rem;font-weight:700;margin-top:-3.1rem}
+.gauge .unit{color:var(--muted);font-size:.9rem}
+.tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:.75rem;margin-top:1rem;text-align:left}
+.tile small{display:block;color:var(--muted);font-weight:600}
+.tile b{font-size:1.25rem}
+.keybox{background:#FFF6DD;border:1px solid var(--amber);border-radius:8px;padding:.7rem;margin-top:.75rem;word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid var(--line)}
+nav.tabs{display:flex;gap:.4rem;margin-bottom:1rem;flex-wrap:wrap}
+nav.tabs button{background:#fff;color:var(--ink);border:1px solid var(--line)}
+nav.tabs button[aria-selected=true]{background:var(--teal);color:#fff;border-color:var(--teal)}
+.empty{color:var(--muted);padding:.5rem 0}
+.chartbox{position:relative;height:300px}
+[hidden]{display:none!important}
+@media(prefers-reduced-motion:no-preference){.arc{transition:stroke-dasharray .6s ease}}
+</style>
+</head>
+<body>
+
+<section id="authView" class="auth panel" hidden>
+  <h1>Watt Watch</h1>
+  <p style="color:var(--muted);margin:.3rem 0 0">See what your appliances use and get warned before you go over your limit.</p>
+  <form id="authForm">
+    <label>Email<input id="email" type="email" required autocomplete="username"></label>
+    <label>Password (8+ characters)<input id="password" type="password" minlength="8" required autocomplete="current-password"></label>
+    <div class="err" id="authErr" role="alert"></div>
+    <div class="row"><button type="submit" id="loginBtn">Sign in</button>
+    <button type="button" class="ghost" id="registerBtn">Create account</button></div>
+  </form>
+</section>
+
+<div id="appView" hidden>
+<header>
+  <h1>Watt Watch</h1>
+  <div class="who"><span id="whoami"></span><button class="ghost" id="logoutBtn">Sign out</button></div>
+</header>
+<main>
+  <div id="alertBanner" class="banner" hidden role="alert"></div>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="live" aria-selected="true">Live</button>
+    <button role="tab" data-tab="settings" aria-selected="false">Tariff and limits</button>
+    <button role="tab" data-tab="alerts" aria-selected="false">Alert history</button>
+    <button role="tab" data-tab="admin" aria-selected="false" id="adminTab" hidden>Users</button>
+  </nav>
+
+  <section id="tab-live">
+    <div class="panel row">
+      <label>Device<select id="deviceSelect"></select></label>
+      <span id="statusPill" class="pill">No device</span>
+      <span id="lastSeen" style="color:var(--muted);font-size:.9rem"></span>
+      <span style="flex:1"></span>
+      <input id="newDeviceName" placeholder="New device name" maxlength="60" aria-label="New device name">
+      <button id="addDeviceBtn">Add device</button>
+      <button id="delDeviceBtn" class="danger">Remove device</button>
+    </div>
+    <div id="keyBox" class="keybox" hidden></div>
+
+    <div class="grid" style="margin-top:1rem">
+      <div class="panel gauge">
+        <svg viewBox="0 0 200 110" role="img" aria-label="Power gauge">
+          <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#DCE4E9" stroke-width="16" stroke-linecap="round" pathLength="100"/>
+          <path id="arc" class="arc" d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="#0E5A63" stroke-width="16" stroke-linecap="round" pathLength="100" stroke-dasharray="0 100"/>
+        </svg>
+        <div class="big mono" id="powerVal">--</div>
+        <div class="unit" id="gaugeScale">watts</div>
+        <div class="tiles">
+          <div class="tile"><small>Voltage</small><b class="mono" id="vVal">--</b></div>
+          <div class="tile"><small>Current</small><b class="mono" id="iVal">--</b></div>
+          <div class="tile"><small>Energy today</small><b class="mono" id="eToday">--</b></div>
+          <div class="tile"><small>Energy total</small><b class="mono" id="eTotal">--</b></div>
+          <div class="tile"><small>Cost today</small><b class="mono" id="cToday">--</b></div>
+          <div class="tile"><small>Cost total</small><b class="mono" id="cTotal">--</b></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="row" style="justify-content:space-between;margin-bottom:.5rem">
+          <h2>Usage history</h2>
+          <label style="flex-direction:row;align-items:center;gap:.5rem">Range
+            <select id="range"><option value="15">15 minutes</option><option value="60" selected>1 hour</option><option value="1440">24 hours</option><option value="10080">7 days</option></select>
+          </label>
+        </div>
+        <div class="chartbox"><canvas id="chart"></canvas></div>
+        <div class="empty" id="chartEmpty" hidden>No readings in this range yet. Start the device or the simulator.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-settings" hidden>
+    <div class="panel">
+      <h2>Tariff and limits</h2>
+      <form id="settingsForm" class="row" style="margin-top:.8rem;align-items:flex-end">
+        <label>Price per kWh<input id="tariff" type="number" min="0" step="0.01" required></label>
+        <label>Currency<input id="currency" maxlength="8" required style="width:6rem"></label>
+        <label>Power limit (W)<input id="plimit" type="number" min="0.01" step="0.01" placeholder="No limit"></label>
+        <label>Daily energy limit (Wh)<input id="elimit" type="number" min="0.01" step="0.01" placeholder="No limit"></label>
+        <button type="submit">Save settings</button>
+      </form>
+      <div class="err" id="settingsMsg" style="margin-top:.5rem"></div>
+    </div>
+  </section>
+
+  <section id="tab-alerts" hidden>
+    <div class="panel"><h2>Alert history</h2><div id="alertList" style="margin-top:.6rem"></div></div>
+  </section>
+
+  <section id="tab-admin" hidden>
+    <div class="panel"><h2>Users</h2><div id="adminStats" class="empty"></div><div id="userList"></div></div>
+  </section>
+</main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let token = localStorage.getItem('ww_token'), role = '', deviceId = null, chart = null, timer = null, cfg = {};
+
+async function api(path, opts = {}) {
+  const res = await fetch('/api' + path, {
+    ...opts,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 401 && token) { logout(); throw new Error('Session expired. Sign in again.'); }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const d = data.detail;
+    throw new Error(Array.isArray(d) ? d.map(e => e.loc.slice(-1) + ': ' + e.msg).join('; ') : d || 'Request failed.');
+  }
+  return data;
+}
+
+/* ---------- auth ---------- */
+async function authenticate(kind) {
+  $('authErr').textContent = '';
+  try {
+    const d = await api('/auth/' + kind, { method: 'POST', body: { email: $('email').value, password: $('password').value } });
+    token = d.access_token; role = d.role; localStorage.setItem('ww_token', token);
+    $('whoami').textContent = d.email; start();
+  } catch (e) { $('authErr').textContent = e.message; }
+}
+$('authForm').addEventListener('submit', e => { e.preventDefault(); authenticate('login'); });
+$('registerBtn').addEventListener('click', () => { if ($('authForm').reportValidity()) authenticate('register'); });
+function logout() {
+  token = null; localStorage.removeItem('ww_token'); clearInterval(timer);
+  $('appView').hidden = true; $('authView').hidden = false;
+}
+$('logoutBtn').addEventListener('click', logout);
+
+async function start() {
+  try {
+    const me = await api('/auth/me'); role = me.role; $('whoami').textContent = me.email;
+  } catch { return logout(); }
+  $('authView').hidden = true; $('appView').hidden = false;
+  $('adminTab').hidden = role !== 'admin';
+  await loadSettings(); await loadDevices(); await refresh();
+  clearInterval(timer); timer = setInterval(refresh, 3000);
+}
+
+/* ---------- tabs ---------- */
+document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-tab]').forEach(x => x.setAttribute('aria-selected', x === b));
+  ['live', 'settings', 'alerts', 'admin'].forEach(t => $('tab-' + t).hidden = t !== b.dataset.tab);
+  if (b.dataset.tab === 'alerts') loadAlerts();
+  if (b.dataset.tab === 'admin') loadAdmin();
+}));
+
+/* ---------- devices ---------- */
+async function loadDevices() {
+  const list = await api('/devices');
+  const sel = $('deviceSelect');
+  sel.innerHTML = list.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
+  if (!list.length) { deviceId = null; return; }
+  deviceId = list.some(d => d.id == deviceId) ? deviceId : list[0].id;
+  sel.value = deviceId;
+}
+$('deviceSelect').addEventListener('change', e => { deviceId = +e.target.value; refresh(); });
+$('addDeviceBtn').addEventListener('click', async () => {
+  const name = $('newDeviceName').value.trim();
+  if (!name) return $('newDeviceName').focus();
+  try {
+    const d = await api('/devices', { method: 'POST', body: { name } });
+    $('newDeviceName').value = ''; deviceId = d.id;
+    $('keyBox').hidden = false;
+    $('keyBox').innerHTML = `<b>API key for ${esc(d.name)} (shown once, copy it now):</b><br><code class="mono">${esc(d.api_key)}</code>`;
+    await loadDevices(); refresh();
+  } catch (e) { alert(e.message); }
+});
+$('delDeviceBtn').addEventListener('click', async () => {
+  if (!deviceId || !confirm('Remove this device and all of its readings?')) return;
+  await api('/devices/' + deviceId, { method: 'DELETE' });
+  $('keyBox').hidden = true; await loadDevices(); refresh();
+});
+
+/* ---------- live view ---------- */
+const fmt = (n, d = 2) => (n == null ? '--' : Number(n).toFixed(d));
+async function refresh() {
+  if (!token) return;
+  loadBanner();
+  if (!deviceId) { setStatus(null); return drawChart([]); }
+  try {
+    const [L, hist] = await Promise.all([
+      api(`/devices/${deviceId}/latest`),
+      api(`/devices/${deviceId}/readings?from=${new Date(Date.now() - $('range').value * 60000).toISOString()}`),
+    ]);
+    setStatus(L.device);
+    const r = L.reading, cur = L.currency;
+    $('vVal').textContent = r ? fmt(r.voltage) + ' V' : '--';
+    $('iVal').textContent = r ? fmt(r.current, 3) + ' A' : '--';
+    $('powerVal').textContent = r && L.device.online ? fmt(r.power) : '--';
+    $('eToday').textContent = fmt(L.energy_today_wh) + ' Wh';
+    $('eTotal').textContent = fmt(L.device.total_energy_wh) + ' Wh';
+    $('cToday').textContent = fmt(L.cost_today) + ' ' + cur;
+    $('cTotal').textContent = fmt(L.cost_total) + ' ' + cur;
+    const p = r && L.device.online ? r.power : 0;
+    const max = cfg.power_limit_w || Math.max(10, Math.ceil(Math.max(p, ...hist.map(h => h.power), 1) * 1.25));
+    const pct = Math.min(p / max, 1) * 100;
+    $('arc').setAttribute('stroke-dasharray', `${pct} 100`);
+    $('arc').setAttribute('stroke', cfg.power_limit_w && p > cfg.power_limit_w ? '#B3261E' : p / max > .8 ? '#D68A00' : '#0E5A63');
+    $('gaugeScale').textContent = `watts, scale 0 to ${max}` + (cfg.power_limit_w ? ' (your limit)' : '');
+    drawChart(hist);
+  } catch (e) { /* transient network error: keep last values */ }
+}
+function setStatus(d) {
+  const p = $('statusPill');
+  if (!d) { p.textContent = 'No device'; p.className = 'pill'; $('lastSeen').textContent = 'Add a device to begin.'; return; }
+  p.textContent = d.online ? 'Online' : 'Offline'; p.className = 'pill ' + (d.online ? 'on' : 'off');
+  $('lastSeen').textContent = d.last_seen ? 'Last reading ' + new Date(d.last_seen).toLocaleTimeString() : 'No readings received yet';
+}
+function drawChart(rows) {
+  $('chartEmpty').hidden = rows.length > 0;
+  const labels = rows.map(r => new Date(r.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+  if (!chart) {
+    chart = new Chart($('chart'), {
+      type: 'line',
+      data: { labels, datasets: [
+        { label: 'Power (W)', data: [], borderColor: '#0E5A63', backgroundColor: 'rgba(14,90,99,.12)', fill: true, pointRadius: 0, tension: .25, yAxisID: 'y' },
+        { label: 'Voltage (V)', data: [], borderColor: '#D68A00', pointRadius: 0, borderDash: [5, 4], tension: .25, yAxisID: 'y1' }] },
+      options: { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+        scales: { y: { title: { display: true, text: 'Watts' }, beginAtZero: true }, y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Volts' } },
+                  x: { ticks: { maxTicksLimit: 8 } } } },
+    });
+  }
+  chart.data.labels = labels;
+  chart.data.datasets[0].data = rows.map(r => r.power);
+  chart.data.datasets[1].data = rows.map(r => r.voltage);
+  chart.update();
+}
+$('range').addEventListener('change', refresh);
+
+/* ---------- alerts ---------- */
+const alertText = a => a.kind === 'power'
+  ? `Power reached ${fmt(a.value)} W, above your ${fmt(a.limit)} W limit.`
+  : `Energy today reached ${fmt(a.value)} Wh, above your ${fmt(a.limit)} Wh limit.`;
+async function loadBanner() {
+  try {
+    const open = (await api('/alerts')).filter(a => !a.acknowledged);
+    $('alertBanner').hidden = !open.length;
+    $('alertBanner').innerHTML = open.map(a => `<div class="row"><span><b>Limit exceeded:</b> ${alertText(a)}</span><button data-ack="${a.id}">Dismiss</button></div>`).join('');
+  } catch {}
+}
+$('alertBanner').addEventListener('click', async e => {
+  const id = e.target.dataset.ack; if (!id) return;
+  await api(`/alerts/${id}/ack`, { method: 'POST' }); loadBanner();
+});
+async function loadAlerts() {
+  const list = await api('/alerts');
+  $('alertList').innerHTML = list.length
+    ? `<table><tr><th>Time</th><th>Alert</th><th>Status</th></tr>${list.map(a => `<tr><td>${new Date(a.ts).toLocaleString()}</td><td>${alertText(a)}</td><td>${a.acknowledged ? 'Dismissed' : 'Open'}</td></tr>`).join('')}</table>`
+    : '<div class="empty">No alerts yet. Set a limit under Tariff and limits to get warned.</div>';
+}
+
+/* ---------- settings ---------- */
+async function loadSettings() {
+  cfg = await api('/settings');
+  $('tariff').value = cfg.tariff_per_kwh; $('currency').value = cfg.currency;
+  $('plimit').value = cfg.power_limit_w ?? ''; $('elimit').value = cfg.energy_limit_wh ?? '';
+}
+$('settingsForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const num = v => v === '' ? null : +v;
+  try {
+    cfg = await api('/settings', { method: 'PUT', body: {
+      tariff_per_kwh: +$('tariff').value, currency: $('currency').value,
+      power_limit_w: num($('plimit').value), energy_limit_wh: num($('elimit').value) } });
+    $('settingsMsg').style.color = 'var(--ok)'; $('settingsMsg').textContent = 'Settings saved.'; refresh();
+  } catch (err) { $('settingsMsg').style.color = 'var(--alert)'; $('settingsMsg').textContent = err.message; }
+});
+
+/* ---------- admin ---------- */
+async function loadAdmin() {
+  const [users, st] = await Promise.all([api('/admin/users'), api('/admin/stats')]);
+  $('adminStats').textContent = `${st.users} users, ${st.devices} devices, ${st.readings} readings stored.`;
+  $('userList').innerHTML = `<table><tr><th>Email</th><th>Role</th><th>Joined</th><th></th></tr>${users.map(u =>
+    `<tr><td>${esc(u.email)}</td><td>${u.role}</td><td>${new Date(u.created_at).toLocaleDateString()}</td><td>
+    <button class="ghost" style="color:var(--teal)" data-role="${u.id}:${u.role === 'admin' ? 'user' : 'admin'}">Make ${u.role === 'admin' ? 'user' : 'admin'}</button>
+    <button class="danger" data-del="${u.id}">Delete</button></td></tr>`).join('')}</table>`;
+}
+$('userList').addEventListener('click', async e => {
+  try {
+    if (e.target.dataset.role) { const [id, r] = e.target.dataset.role.split(':'); await api(`/admin/users/${id}/role`, { method: 'PUT', body: { role: r } }); }
+    else if (e.target.dataset.del && confirm('Delete this user and all of their data?')) await api('/admin/users/' + e.target.dataset.del, { method: 'DELETE' });
+    else return;
+    loadAdmin();
+  } catch (err) { alert(err.message); }
+});
+
+token ? start() : ($('authView').hidden = false);
+</script>
+</body>
+</html>
