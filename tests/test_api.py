@@ -162,5 +162,6 @@ def test_history_range_and_thinning(client):
     rows = client.get(f"/api/devices/{dev['id']}/readings", headers=h).json()
     assert len(rows) == 25
     thin = client.get(f"/api/devices/{dev['id']}/readings?max_points=10", headers=h).json()
-    assert 0 < len(thin) <= 10
+    assert len(thin) == 10
+    assert thin[0] == rows[0] and thin[-1] == rows[-1]
     assert rows[0]["ts"].endswith("Z")
