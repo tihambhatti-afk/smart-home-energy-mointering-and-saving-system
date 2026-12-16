@@ -49,8 +49,20 @@ Sign in and open the live dashboard. Accounts without hardware automatically see
 **Demo device (simulated)**. You can also select it from the device menu. The browser
 generates sample history and updates the gauge and costs every three seconds.
 Use **Add demo device** to simulate another load. Demo names are stored per account
-in this browser. Simulated readings do not trigger alerts. Use **Add device** for
+in this browser. Demo alerts are calculated locally. Use **Add device** for
 an ESP32 or a simulator that sends readings to the API.
+
+## Alerts and presets
+
+Save a price per kWh and any combination of peak power (W), daily energy (Wh)
+and daily cost limits. A blank limit disables that check. One rule applies across
+the account. Enter a preset name when saving to keep a copy in this browser.
+Select a preset and save to activate it.
+
+History shows the newest 30 matches across devices under the current rules.
+Saving recalculates history, removing entries that no longer qualify. Save once
+after upgrading to evaluate older readings. Dismissal silences that device and
+limit for the rest of the UTC day. The next day can trigger a fresh alert.
 
 ## Send simulated readings to the database
 

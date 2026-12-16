@@ -1,11 +1,11 @@
 """Core energy logic: power, energy integration, cost and threshold alerts."""
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import Alert, Device, Reading, UserSettings, utcnow
+from .models import Alert, CostBudget, Device, Reading, UserSettings, utcnow
 
 
 def get_settings(db: Session, user_id: int) -> UserSettings:
@@ -39,14 +39,43 @@ def cost(energy_wh: float, tariff_per_kwh: float) -> float:
     return round(energy_wh / 1000.0 * tariff_per_kwh, 4)
 
 
-def _raise_alert(db: Session, device: Device, kind: str, value: float, limit: float) -> bool:
-    open_alert = db.scalar(
-        select(Alert.id).where(Alert.device_id == device.id, Alert.kind == kind, Alert.acknowledged.is_(False))
+def breaches(cfg, budget, power, energy):
+    for kind, value, limit in (
+        ("power", power, cfg.power_limit_w),
+        ("energy", energy, cfg.energy_limit_wh),
+        ("cost", cost(energy, cfg.tariff_per_kwh), budget.daily_limit if budget else None),
+    ):
+        if limit is not None and value > limit:
+            yield kind, value, limit
+
+
+def rebuild_alerts(db, device, cfg, budget, reset):
+    """Reconcile daily maxima with the current rules, retaining unchanged dismissals."""
+    day = func.date(Reading.ts)
+    daily = db.execute(
+        select(func.max(Reading.ts), func.max(Reading.power), func.max(Reading.energy_wh))
+        .where(Reading.device_id == device.id).group_by(day).order_by(day)
     )
-    if open_alert:  # one open alert per kind until the user acknowledges it
-        return False
-    db.add(Alert(device_id=device.id, kind=kind, value=round(value, 3), limit=limit))
-    return True
+    existing = {}
+    for alert in db.scalars(select(Alert).where(Alert.device_id == device.id).order_by(Alert.ts)):
+        key = (alert.ts.date(), alert.kind)
+        if key in existing:
+            db.delete(alert)
+        else:
+            existing[key] = alert
+    previous = 0
+    for ts, peak, total in daily:
+        for kind, value, limit in breaches(cfg, budget, peak, total - previous):
+            alert = existing.pop((ts.date(), kind), None)
+            if alert is None:
+                alert = Alert(device_id=device.id, kind=kind, ts=ts)
+                db.add(alert)
+            if kind in reset or alert.limit != limit:
+                alert.acknowledged = False
+            alert.limit, alert.value = limit, value
+        previous = total
+    for obsolete in existing.values():
+        db.delete(obsolete)
 
 
 def ingest_reading(db: Session, device: Device, voltage: float, current: float) -> tuple[Reading, list[str]]:
@@ -67,13 +96,18 @@ def ingest_reading(db: Session, device: Device, voltage: float, current: float) 
 
     raised: list[str] = []
     cfg = get_settings(db, device.owner_id)
-    if cfg.power_limit_w is not None and power > cfg.power_limit_w:
-        if _raise_alert(db, device, "power", power, cfg.power_limit_w):
-            raised.append("power")
-    if cfg.energy_limit_wh is not None:
-        today = energy_today_wh(db, device, now)
-        if today > cfg.energy_limit_wh and _raise_alert(db, device, "energy", today, cfg.energy_limit_wh):
-            raised.append("energy")
+    budget = db.get(CostBudget, device.owner_id)
+    today = energy_today_wh(db, device, now) if budget or cfg.energy_limit_wh else 0
+    for kind, value, limit in breaches(cfg, budget, reading.power, today):
+        alert = db.scalar(select(Alert).where(
+            Alert.device_id == device.id, Alert.kind == kind,
+            Alert.ts >= now.replace(hour=0, minute=0, second=0, microsecond=0),
+        ))
+        if alert is None:
+            db.add(Alert(device_id=device.id, ts=now, kind=kind, value=value, limit=limit))
+            raised.append(kind)
+        else:
+            alert.value = max(value, alert.value)
 
     db.commit()
     return reading, raised

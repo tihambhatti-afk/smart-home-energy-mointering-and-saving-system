@@ -131,11 +131,18 @@ nav.tabs button[aria-selected=true]{background:var(--teal);color:#fff;border-col
   <section id="tab-settings" hidden>
     <div class="panel">
       <h2>Tariff and limits</h2>
+      <p>One rule applies to all your devices. Saving recalculates history using the new limits. Days start at midnight UTC.</p>
+      <div class="row">
+        <label>Presets on this browser<select id="presets"></select></label>
+        <label>Preset name<input id="presetName" maxlength="40" placeholder="Optional"></label>
+        <button id="removePreset" class="ghost">Delete preset</button>
+      </div>
       <form id="settingsForm" class="row" style="margin-top:.8rem;align-items:flex-end">
         <label>Price per kWh<input id="tariff" type="number" min="0" step="0.01" required></label>
         <label>Currency<input id="currency" maxlength="8" required style="width:6rem"></label>
         <label>Power limit (W)<input id="plimit" type="number" min="0.01" step="0.01" placeholder="No limit"></label>
         <label>Daily energy limit (Wh)<input id="elimit" type="number" min="0.01" step="0.01" placeholder="No limit"></label>
+        <label>Daily cost limit<input id="budget" type="number" min="0.01" step="0.01" placeholder="No limit"></label>
         <button type="submit">Save settings</button>
       </form>
       <div class="err" id="settingsMsg" style="margin-top:.5rem"></div>
@@ -143,7 +150,7 @@ nav.tabs button[aria-selected=true]{background:var(--teal);color:#fff;border-col
   </section>
 
   <section id="tab-alerts" hidden>
-    <div class="panel"><h2>Alert history</h2><div id="alertList" style="margin-top:.6rem"></div></div>
+    <div class="panel"><h2>Latest 30 alerts</h2><p>One entry per device, UTC day and limit under your current rules. Dismissal lasts for the day.</p><div id="alertList" style="overflow:auto;margin-top:.6rem"></div></div>
   </section>
 
   <section id="tab-admin" hidden>
@@ -186,6 +193,8 @@ $('authForm').addEventListener('submit', e => { e.preventDefault(); authenticate
 $('registerBtn').addEventListener('click', () => { if ($('authForm').reportValidity()) authenticate('register'); });
 function logout() {
   deviceId = null;
+  alertRequest++;
+  visibleAlerts = [];
   $('keyBox').replaceChildren();
   $('keyBox').hidden = true;
   clearReadings();
@@ -294,45 +303,53 @@ $('delDeviceBtn').addEventListener('click', async () => {
 });
 
 /* ---------- live view ---------- */
-function demoData(minutes) {
-  const now = Date.now();
-  const duration = minutes * 60000;
-  const count = Math.min(360, duration / 3000);
-  const history = [];
-  // Integrate the same two load cycles used for the instantaneous power.
-  const baseline = 11 + Math.abs(deviceId % 23);
+function demoModel(id) {
+  const baseline = 11 + Math.abs(id % 23);
   const cycles = [[4, 37], [2, 311], [2, 86400 / (2 * Math.PI)]];
-  const phase = Math.abs(deviceId % 360) * Math.PI / 180;
-  function wattHours(start) {
+  const phase = Math.abs(id % 360) * Math.PI / 180;
+  function wattHours(start, now) {
     let joules = baseline * (now - start) / 1000;
     for (const [amplitude, scale] of cycles) {
       joules += amplitude * scale * (Math.cos(start / 1000 / scale + phase) - Math.cos(now / 1000 / scale + phase));
     }
     return joules / 3600;
   }
+  function watts(ts, width = 0) {
+    let value = baseline;
+    for (const [amplitude, scale] of cycles) {
+      const half = width / 2000 / scale;
+      const weight = half ? Math.sin(half) / half : 1;
+      value += amplitude * weight * Math.sin(ts / 1000 / scale + phase);
+    }
+    return value;
+  }
+  return { watts, wattHours };
+}
+
+function demoData(minutes) {
+  const now = Date.now();
+  const duration = minutes * 60000;
+  const count = Math.min(360, duration / 3000);
+  const history = [];
+  // Integrate the same two load cycles used for the instantaneous power.
+  const { watts, wattHours } = demoModel(deviceId);
   for (let i = 0; i <= count; i++) {
     const ts = now - duration * (1 - i / count);
-    let power = baseline;
-    for (const [amplitude, scale] of cycles) {
-      // Average longer chart intervals to avoid aliasing fast load cycles.
-      const halfWidth = duration / count / 2000 / scale;
-      const weight = minutes >= 1440 ? Math.sin(halfWidth) / halfWidth : 1;
-      power += amplitude * weight * Math.sin(ts / 1000 / scale + phase);
-    }
+    const power = watts(ts, minutes >= 1440 ? duration / count : 0);
     const voltage = 12 - power * 0.012;
     history.push({ ts, voltage, current: power / voltage, power });
   }
-  const power = baseline + cycles.reduce((sum, [a, scale]) => sum + a * Math.sin(now / 1000 / scale + phase), 0);
+  const power = watts(now);
   const voltage = 12 - power * 0.012;
   const midnight = new Date(now).setUTCHours(0, 0, 0, 0);
-  const today = wattHours(midnight);
+  const today = wattHours(midnight, now);
   const epochKey = 'ww_demo_start:' + $('whoami').textContent;
   let start = Number(localStorage.getItem(epochKey));
   if (!start) {
     start = midnight - 7 * 86400000;
     localStorage.setItem(epochKey, String(start));
   }
-  const total = wattHours(start);
+  const total = wattHours(start, now);
   const cost = wh => wh * cfg.tariff_per_kwh / 1000;
   return [{
     device: { online: true, last_seen: now, total_energy_wh: total },
@@ -344,7 +361,7 @@ function demoData(minutes) {
 const fmt = (n, d = 2) => (n == null ? '--' : Number(n).toFixed(d));
 async function refresh() {
   if (!token) return;
-  loadBanner();
+  loadAlerts();
   if (deviceId === null) { setStatus(null); return drawChart([]); }
   const selected = deviceId;
   const minutes = Number($('range').value);
@@ -382,7 +399,7 @@ function setStatus(d) {
   if (deviceId <= demoId) {
     p.textContent = 'Simulated';
     p.className = 'pill on';
-    $('lastSeen').textContent = 'Preview only. Readings are unsaved and alerts are off.';
+    $('lastSeen').textContent = 'Simulated readings and alerts.';
     return;
   }
   if (!d) { p.textContent = 'No device'; p.className = 'pill'; $('lastSeen').textContent = 'Add a device to begin.'; return; }
@@ -440,44 +457,134 @@ function drawChart(rows) {
 $('range').addEventListener('change', refresh);
 
 /* ---------- alerts ---------- */
-function alertText(a) {
-  const device = $('deviceSelect').querySelector('option[value="' + a.device_id + '"]');
-  const name = device ? device.textContent : 'Device ' + a.device_id;
-  return esc(name) + ' — ' + (a.kind === 'power'
-  ? `Power reached ${fmt(a.value)} W, above your ${fmt(a.limit)} W limit.`
-  : `Energy today reached ${fmt(a.value)} Wh, above your ${fmt(a.limit)} Wh limit.`);
-}
-async function loadBanner() {
-  try {
-    const open = (await api('/alerts')).filter(a => !a.acknowledged);
-    $('alertBanner').hidden = !open.length;
-    $('alertBanner').innerHTML = open.map(a => `<div class="row"><span><b>Limit exceeded:</b> ${alertText(a)}</span><button data-ack="${a.id}">Dismiss</button></div>`).join('');
-  } catch {}
-}
-$('alertBanner').addEventListener('click', async e => {
-  const id = e.target.dataset.ack; if (!id) return;
-  await api(`/alerts/${id}/ack`, { method: 'POST' }); loadBanner();
-});
-async function loadAlerts() {
-  const list = await api('/alerts');
-  $('alertList').innerHTML = list.length
-    ? `<table><tr><th>Time</th><th>Alert</th><th>Status</th></tr>${list.map(a => `<tr><td>${new Date(a.ts).toLocaleString()}</td><td>${alertText(a)}</td><td>${a.acknowledged ? 'Dismissed' : 'Open'}</td></tr>`).join('')}</table>`
-    : '<div class="empty">No alerts yet. Set a limit under Tariff and limits to get warned.</div>';
+const dayMs = 86400000;
+const peaks = new Map();
+let alertRequest = 0;
+function demoAlerts() {
+  const now = Date.now();
+  const today = Math.floor(now / dayMs) * dayMs;
+  const start = Number(localStorage.getItem('ww_demo_start:' + $('whoami').textContent)) || today - 7 * dayMs;
+  const alerts = [];
+  for (const id of [demoId, ...demos.map(d => d.id)]) {
+    const model = demoModel(id);
+    for (let day = today; day >= Math.max(start, today - 29 * dayMs); day -= dayMs) {
+      const end = Math.min(now, day + dayMs - 1);
+      const energy = model.wattHours(day, end);
+      function add(kind, value, limit) {
+        if (!limit || value <= limit) return;
+        const key = [demoStorageKey, id, day, kind, limit];
+        if (kind === 'cost') key.push(cfg.tariff_per_kwh, cfg.currency);
+        const ackKey = JSON.stringify(key);
+        alerts.push({ id: 'demo-' + id + '-' + day + '-' + kind, device_id: id, ts: end,
+          kind, value, limit, ackKey, acknowledged: !!localStorage.getItem(ackKey) });
+      }
+      if (cfg.power_limit_w) {
+        const key = id + ':' + day;
+        const sample = peaks.get(key) || { next: day, max: 0 };
+        for (; sample.next <= end; sample.next += 3000) {
+          sample.max = Math.max(sample.max, model.watts(sample.next));
+        }
+        peaks.set(key, sample);
+        add('power', Math.max(sample.max, model.watts(end)), cfg.power_limit_w);
+      }
+      add('energy', energy, cfg.energy_limit_wh);
+      add('cost', energy * cfg.tariff_per_kwh / 1000, cfg.cost_limit);
+    }
+  }
+  return alerts;
 }
 
+let visibleAlerts = [];
+function alertDetails(a) {
+  const option = $('deviceSelect').querySelector('option[value="' + a.device_id + '"]');
+  const name = esc(option?.textContent || 'Device ' + a.device_id);
+  const [label, unit] = { power: ['Peak power', 'W'], energy: ['Daily energy', 'Wh'],
+    cost: ['Daily cost', esc(cfg.currency)] }[a.kind];
+  return name + ' &middot; ' + label + ' ' + fmt(a.value, 3) + ' ' + unit + ' exceeds ' + fmt(a.limit) + ' ' + unit;
+}
+async function loadAlerts() {
+  const request = ++alertRequest;
+  try {
+    const stored = await api('/alerts');
+    if (!token || request !== alertRequest) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const list = [...stored, ...demoAlerts()].sort((a, b) => new Date(b.ts) - new Date(a.ts));
+    visibleAlerts = list.slice(0, 30);
+    const rows = visibleAlerts.map(a => {
+      const date = new Date(a.ts).toISOString().slice(0, 10);
+      const active = date === today && !a.acknowledged;
+      const status = a.acknowledged ? 'Dismissed' : active ? 'Open' : 'Past';
+      const button = active ? '<button data-ack="' + a.id + '">Dismiss</button>' : '';
+      return { active, date, status, button, text: alertDetails(a) };
+    });
+    const open = rows.filter(row => row.active);
+    $('alertBanner').hidden = !open.length;
+    $('alertBanner').innerHTML = open.map(row => '<div class="row"><span>' + row.text + '</span>' + row.button + '</div>').join('');
+    $('alertList').innerHTML = rows.length
+      ? '<table><tr><th>Day (UTC)</th><th>Device and limit</th><th>Status</th></tr>' +
+        rows.map(row => '<tr><td>' + row.date + '</td><td>' + row.text + '</td><td>' + row.status + ' ' + row.button + '</td></tr>').join('') + '</table>'
+      : '<div class="empty">No readings exceed the current limits.</div>';
+  } catch (e) {
+    if (request === alertRequest) $('alertList').textContent = 'Could not load alerts. ' + e.message;
+  }
+}
+async function dismissAlert(e) {
+  const item = visibleAlerts.find(a => String(a.id) === e.target.dataset.ack);
+  if (!item) return;
+  try {
+    if (item.ackKey) localStorage.setItem(item.ackKey, '1');
+    else await api('/alerts/' + item.id + '/ack', { method: 'POST' });
+    await loadAlerts();
+  } catch (err) { alert(err.message); }
+}
+$('alertBanner').addEventListener('click', dismissAlert);
+$('alertList').addEventListener('click', dismissAlert);
+
 /* ---------- settings ---------- */
+let presets = new Map();
+function showSettings(rule) {
+  $('tariff').value = rule.tariff_per_kwh;
+  $('currency').value = rule.currency;
+  $('plimit').value = rule.power_limit_w ?? '';
+  $('elimit').value = rule.energy_limit_wh ?? '';
+  $('budget').value = rule.cost_limit ?? '';
+}
+function renderPresets() {
+  localStorage.setItem('ww_rules:' + $('whoami').textContent, JSON.stringify([...presets]));
+  $('presets').replaceChildren(new Option('Current settings', ''));
+  for (const name of presets.keys()) $('presets').add(new Option(name, name));
+  $('presetName').value = '';
+  $('removePreset').disabled = true;
+}
 async function loadSettings() {
   cfg = await api('/settings');
-  $('tariff').value = cfg.tariff_per_kwh; $('currency').value = cfg.currency;
-  $('plimit').value = cfg.power_limit_w ?? ''; $('elimit').value = cfg.energy_limit_wh ?? '';
+  presets = new Map(JSON.parse(localStorage.getItem('ww_rules:' + $('whoami').textContent) || '[]'));
+  renderPresets();
+  showSettings(cfg);
 }
+$('presets').addEventListener('change', e => {
+  const name = e.target.value;
+  $('presetName').value = name;
+  $('removePreset').disabled = !name;
+  $('settingsMsg').textContent = name ? 'Save settings to apply this preset.' : '';
+  showSettings(presets.get(name) || cfg);
+});
+$('removePreset').addEventListener('click', () => {
+  presets.delete($('presets').value);
+  renderPresets();
+  showSettings(cfg);
+  $('settingsMsg').textContent = 'Preset deleted. Current settings still apply.';
+});
 $('settingsForm').addEventListener('submit', async e => {
   e.preventDefault();
   const num = v => v === '' ? null : +v;
   try {
     cfg = await api('/settings', { method: 'PUT', body: {
       tariff_per_kwh: +$('tariff').value, currency: $('currency').value,
-      power_limit_w: num($('plimit').value), energy_limit_wh: num($('elimit').value) } });
+      power_limit_w: num($('plimit').value), energy_limit_wh: num($('elimit').value), cost_limit: num($('budget').value) } });
+    const name = $('presetName').value.trim();
+    if (name) presets.set(name, cfg);
+    renderPresets();
     $('settingsMsg').style.color = 'var(--ok)'; $('settingsMsg').textContent = 'Settings saved.'; refresh();
   } catch (err) { $('settingsMsg').style.color = 'var(--alert)'; $('settingsMsg').textContent = err.message; }
 });

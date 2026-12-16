@@ -19,6 +19,7 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(10), default="user")  # user | admin
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
+    budget: Mapped["CostBudget | None"] = relationship(cascade="all, delete-orphan", uselist=False)
     devices: Mapped[list["Device"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
     settings: Mapped["UserSettings"] = relationship(back_populates="user", cascade="all, delete-orphan", uselist=False)
 
@@ -32,6 +33,12 @@ class UserSettings(Base):
     energy_limit_wh: Mapped[float | None] = mapped_column(Float, nullable=True)  # per UTC day
 
     user: Mapped[User] = relationship(back_populates="settings")
+
+
+class CostBudget(Base):
+    __tablename__ = "cost_budgets"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    daily_limit: Mapped[float] = mapped_column(Float)
 
 
 class Device(Base):

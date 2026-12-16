@@ -81,6 +81,7 @@ class AlertOut(Orm):
 
 
 class SettingsIO(BaseModel):
+    cost_limit: float | None = Field(default=None, gt=0)
     tariff_per_kwh: float = Field(ge=0, le=100000)
     currency: str = Field(min_length=1, max_length=8)
     power_limit_w: float | None = Field(default=None, gt=0)

@@ -63,7 +63,7 @@ def latest(device_id: int, user: User = Depends(current_user), db: Session = Dep
     last = db.scalar(select(Reading).where(Reading.device_id == d.id).order_by(Reading.ts.desc()).limit(1))
     today = services.energy_today_wh(db, d)
     from ..models import Alert
-    open_alerts = len(db.scalars(select(Alert.id).where(Alert.device_id == d.id, Alert.acknowledged.is_(False))).all())
+    open_alerts = len(db.scalars(select(Alert.id).where(Alert.device_id == d.id, Alert.ts >= utcnow().replace(hour=0, minute=0, second=0, microsecond=0), Alert.acknowledged.is_(False))).all())
     return schemas.LatestOut(
         device=device_out(d), reading=last, energy_today_wh=round(today, 4),
         cost_today=services.cost(today, cfg.tariff_per_kwh),

@@ -104,7 +104,7 @@ def test_latest_cost_uses_tariff(client):
     assert data["device"]["online"] is True
 
 
-def test_power_threshold_raises_single_alert_until_acknowledged(client):
+def test_power_threshold_dismissal_lasts_until_next_utc_day(client):
     h = signup(client)
     dev = add_device(client, h)
     k = {"X-API-Key": dev["api_key"]}
@@ -115,7 +115,8 @@ def test_power_threshold_raises_single_alert_until_acknowledged(client):
     alerts = client.get("/api/alerts", headers=h).json()
     assert len(alerts) == 1 and alerts[0]["kind"] == "power"
     client.post(f"/api/alerts/{alerts[0]['id']}/ack", headers=h)
-    assert client.post("/api/readings", json={"voltage": 12, "current": 1.7}, headers=k).json()["alerts_raised"] == ["power"]
+    assert client.post("/api/readings", json={"voltage": 12, "current": 1.7}, headers=k).json()["alerts_raised"] == []
+    assert client.get("/api/alerts", headers=h).json()[0]["acknowledged"]
 
 
 def test_energy_threshold_alert(client):
@@ -165,3 +166,26 @@ def test_history_range_and_thinning(client):
     assert len(thin) == 10
     assert thin[0] == rows[0] and thin[-1] == rows[-1]
     assert rows[0]["ts"].endswith("Z")
+
+def test_daily_history_and_rule_changes(client):
+    from app.models import Reading
+
+    h = signup(client)
+    dev = add_device(client, h)
+    with SessionLocal() as db:
+        for i in range(35):
+            db.add(Reading(device_id=dev["id"], ts=utcnow() - timedelta(days=34-i),
+                           voltage=10, current=2, power=20, energy_wh=(i+1)*100))
+        db.commit()
+    rules = dict(currency="PKR", tariff_per_kwh=50, cost_limit=4)
+    assert client.put("/api/settings", headers=h, json=rules).status_code == 200
+    history = client.get("/api/alerts", headers=h).json()
+    assert len(history) == 30 and len({a["ts"][:10] for a in history}) == 30
+    assert all(a["kind"] == "cost" and a["value"] == 5 for a in history)
+    rules.update(tariff_per_kwh=20, power_limit_w=15, energy_limit_wh=90)
+    client.put("/api/settings", headers=h, json=rules)
+    history = client.get("/api/alerts", headers=h).json()
+    assert {a["kind"] for a in history} == {"power", "energy"}
+    rules.update(power_limit_w=None, energy_limit_wh=None)
+    client.put("/api/settings", headers=h, json=rules)
+    assert client.get("/api/alerts", headers=h).json() == []
