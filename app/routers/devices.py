@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -82,12 +82,19 @@ def history(
     db: Session = Depends(get_db),
 ):
     d = owned_device(device_id, user, db)
-    end = (end or utcnow()).replace(tzinfo=None)
-    start = (start or end - timedelta(hours=1)).replace(tzinfo=None)
+    def as_utc(value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+    end = as_utc(end or utcnow())
+    start = as_utc(start or end - timedelta(hours=1))
+    if start > end:
+        raise HTTPException(422, "Start time must precede end time.")
     rows = db.scalars(
         select(Reading).where(Reading.device_id == d.id, Reading.ts >= start, Reading.ts <= end).order_by(Reading.ts)
     ).all()
     if len(rows) > max_points:  # thin out long ranges so charts stay light
-        step = -(-len(rows) // max_points)
-        rows = rows[::step]
+        last = len(rows) - 1
+        rows = [rows[i * last // (max_points - 1)] for i in range(max_points)]
     return rows
