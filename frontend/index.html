@@ -93,6 +93,7 @@ nav.tabs button[aria-selected=true]{background:var(--teal);color:#fff;border-col
       <span style="flex:1"></span>
       <input id="newDeviceName" placeholder="New device name" maxlength="60" aria-label="New device name">
       <button id="addDeviceBtn">Add device</button>
+      <button id="addDemoBtn" class="ghost">Add demo device</button>
       <button id="delDeviceBtn" class="danger">Remove device</button>
     </div>
     <div id="keyBox" class="keybox" hidden></div>
@@ -108,9 +109,9 @@ nav.tabs button[aria-selected=true]{background:var(--teal);color:#fff;border-col
         <div class="tiles">
           <div class="tile"><small>Voltage</small><b class="mono" id="vVal">--</b></div>
           <div class="tile"><small>Current</small><b class="mono" id="iVal">--</b></div>
-          <div class="tile"><small>Energy today</small><b class="mono" id="eToday">--</b></div>
+          <div class="tile"><small>Energy today (UTC)</small><b class="mono" id="eToday">--</b></div>
           <div class="tile"><small>Energy total</small><b class="mono" id="eTotal">--</b></div>
-          <div class="tile"><small>Cost today</small><b class="mono" id="cToday">--</b></div>
+          <div class="tile"><small>Cost today (UTC)</small><b class="mono" id="cToday">--</b></div>
           <div class="tile"><small>Cost total</small><b class="mono" id="cTotal">--</b></div>
         </div>
       </div>
@@ -187,6 +188,13 @@ function logout() {
   deviceId = null;
   $('keyBox').replaceChildren();
   $('keyBox').hidden = true;
+  clearReadings();
+  $('deviceSelect').replaceChildren();
+  $('alertBanner').hidden = true;
+  $('userList').replaceChildren();
+  $('adminStats').textContent = '';
+  $('alertList').replaceChildren();
+  document.querySelector('[data-tab="live"]').click();
   token = null; localStorage.removeItem('ww_token'); clearInterval(timer);
   $('appView').hidden = true; $('authView').hidden = false;
 }
@@ -212,32 +220,74 @@ document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click',
 
 /* ---------- devices ---------- */
 const demoId = 0;
+let demos = [], demoStorageKey = '';
+function saveDemos(next) {
+  localStorage.setItem(demoStorageKey, JSON.stringify(next));
+  demos = next;
+}
+function clearReadings() {
+  for (const id of ['powerVal','vVal','iVal','eToday','eTotal','cToday','cTotal']) $(id).textContent = '--';
+  $('arc').setAttribute('stroke-dasharray', '0 100');
+  $('gaugeScale').textContent = 'watts';
+  if (chart) chart.clear();
+}
 function selectDevice(id) {
+  if (deviceId !== id) {
+    clearReadings();
+    $('keyBox').hidden = true;
+    $('statusPill').textContent = 'Loading';
+    $('lastSeen').textContent = '';
+  }
   deviceId = id;
   $('deviceSelect').value = id;
   $('delDeviceBtn').hidden = id === demoId;
 }
 async function loadDevices() {
   const list = await api('/devices');
+  demoStorageKey = 'ww_demos:' + $('whoami').textContent;
+  demos = JSON.parse(localStorage.getItem(demoStorageKey) || '[]');
   const sel = $('deviceSelect');
   sel.innerHTML = list.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
   sel.add(new Option('Demo device (simulated)', demoId));
-  const selected = deviceId === demoId || list.some(d => d.id === deviceId);
+  for (const d of demos) sel.add(new Option(d.name + ' (simulated)', d.id));
+  const selected = deviceId === demoId || demos.some(d => d.id === deviceId) || list.some(d => d.id === deviceId);
   selectDevice(selected ? deviceId : (list[0]?.id ?? demoId));
 }
 $('deviceSelect').addEventListener('change', e => { selectDevice(+e.target.value); refresh(); });
+$('addDemoBtn').addEventListener('click', () => {
+  const input = $('newDeviceName');
+  let number = 2;
+  while (demos.some(d => d.name === 'Demo ' + number)) number++;
+  const name = input.value.trim() || 'Demo ' + number;
+  if (demos.some(d => d.name === name)) return alert('Choose a different demo name.');
+  const id = -Date.now();
+  try {
+    saveDemos([...demos, { id, name }]);
+    $('deviceSelect').add(new Option(name + ' (simulated)', id));
+    input.value = '';
+    selectDevice(id);
+    refresh();
+  } catch (e) { alert(e.message); }
+});
 $('addDeviceBtn').addEventListener('click', async () => {
   const name = $('newDeviceName').value.trim();
   if (!name) return $('newDeviceName').focus();
   try {
     const d = await api('/devices', { method: 'POST', body: { name } });
-    $('newDeviceName').value = ''; deviceId = d.id;
+    $('newDeviceName').value = ''; selectDevice(d.id);
     $('keyBox').hidden = false;
     $('keyBox').innerHTML = `<b>API key for ${esc(d.name)} (shown once, copy it now):</b><br><code class="mono">${esc(d.api_key)}</code>`;
     await loadDevices(); refresh();
   } catch (e) { alert(e.message); }
 });
 $('delDeviceBtn').addEventListener('click', async () => {
+  if (deviceId < 0) {
+    if (!confirm('Remove this demo from this browser?')) return;
+    saveDemos(demos.filter(d => d.id !== deviceId));
+    $('deviceSelect').selectedOptions[0].remove();
+    selectDevice(demoId);
+    return refresh();
+  }
   if (!deviceId || !confirm('Remove this device and all of its readings?')) return;
   await api('/devices/' + deviceId, { method: 'DELETE' });
   $('keyBox').hidden = true; await loadDevices(); refresh();
@@ -250,30 +300,43 @@ function demoData(minutes) {
   const count = Math.min(360, duration / 3000);
   const history = [];
   // Integrate the same two load cycles used for the instantaneous power.
-  const cycles = [[4, 37], [2, 311]];
+  const baseline = 11 + Math.abs(deviceId % 23);
+  const cycles = [[4, 37], [2, 311], [2, 86400 / (2 * Math.PI)]];
+  const phase = Math.abs(deviceId % 360) * Math.PI / 180;
   function wattHours(start) {
-    let joules = 11 * (now - start) / 1000;
+    let joules = baseline * (now - start) / 1000;
     for (const [amplitude, scale] of cycles) {
-      joules += amplitude * scale * (Math.cos(start / 1000 / scale) - Math.cos(now / 1000 / scale));
+      joules += amplitude * scale * (Math.cos(start / 1000 / scale + phase) - Math.cos(now / 1000 / scale + phase));
     }
     return joules / 3600;
   }
   for (let i = 0; i <= count; i++) {
     const ts = now - duration * (1 - i / count);
-    let power = 11;
+    let power = baseline;
     for (const [amplitude, scale] of cycles) {
-      power += amplitude * Math.sin(ts / 1000 / scale);
+      // Average longer chart intervals to avoid aliasing fast load cycles.
+      const halfWidth = duration / count / 2000 / scale;
+      const weight = minutes >= 1440 ? Math.sin(halfWidth) / halfWidth : 1;
+      power += amplitude * weight * Math.sin(ts / 1000 / scale + phase);
     }
     const voltage = 12 - power * 0.012;
     history.push({ ts, voltage, current: power / voltage, power });
   }
+  const power = baseline + cycles.reduce((sum, [a, scale]) => sum + a * Math.sin(now / 1000 / scale + phase), 0);
+  const voltage = 12 - power * 0.012;
   const midnight = new Date(now).setUTCHours(0, 0, 0, 0);
   const today = wattHours(midnight);
-  const total = wattHours(midnight - 7 * 86400000);
+  const epochKey = 'ww_demo_start:' + $('whoami').textContent;
+  let start = Number(localStorage.getItem(epochKey));
+  if (!start) {
+    start = midnight - 7 * 86400000;
+    localStorage.setItem(epochKey, String(start));
+  }
+  const total = wattHours(start);
   const cost = wh => wh * cfg.tariff_per_kwh / 1000;
   return [{
     device: { online: true, last_seen: now, total_energy_wh: total },
-    reading: history.at(-1), energy_today_wh: today, cost_today: cost(today),
+    reading: { power, voltage, current: power / voltage }, energy_today_wh: today, cost_today: cost(today),
     cost_total: cost(total), currency: cfg.currency,
   }, history];
 }
@@ -286,11 +349,11 @@ async function refresh() {
   const selected = deviceId;
   const minutes = Number($('range').value);
   try {
-    const [L, hist] = selected === demoId ? demoData(minutes) : await Promise.all([
+    const [L, hist] = selected <= demoId ? demoData(minutes) : await Promise.all([
       api(`/devices/${deviceId}/latest`),
       api(`/devices/${deviceId}/readings?from=${new Date(Date.now() - minutes * 60000).toISOString()}`),
     ]);
-    if (deviceId !== selected || !token) return;
+    if (deviceId !== selected || minutes !== Number($('range').value) || !token) return;
     setStatus(L.device);
     const r = L.reading, cur = L.currency;
     $('vVal').textContent = r ? fmt(r.voltage) + ' V' : '--';
@@ -307,11 +370,16 @@ async function refresh() {
     $('arc').setAttribute('stroke', cfg.power_limit_w && p > cfg.power_limit_w ? '#B3261E' : p / max > .8 ? '#D68A00' : '#0E5A63');
     $('gaugeScale').textContent = `watts, scale 0 to ${max}` + (cfg.power_limit_w ? ' (your limit)' : '');
     drawChart(hist);
-  } catch (e) { /* transient network error: keep last values */ }
+  } catch (e) {
+    if (selected !== deviceId || !token) return;
+    clearReadings();
+    $('statusPill').textContent = 'Unavailable';
+    $('lastSeen').textContent = e.message;
+  }
 }
 function setStatus(d) {
   const p = $('statusPill');
-  if (deviceId === demoId) {
+  if (deviceId <= demoId) {
     p.textContent = 'Simulated';
     p.className = 'pill on';
     $('lastSeen').textContent = 'Preview only. Readings are unsaved and alerts are off.';
@@ -319,33 +387,66 @@ function setStatus(d) {
   }
   if (!d) { p.textContent = 'No device'; p.className = 'pill'; $('lastSeen').textContent = 'Add a device to begin.'; return; }
   p.textContent = d.online ? 'Online' : 'Offline'; p.className = 'pill ' + (d.online ? 'on' : 'off');
-  $('lastSeen').textContent = d.last_seen ? 'Last reading ' + new Date(d.last_seen).toLocaleTimeString() : 'No readings received yet';
+  $('lastSeen').textContent = d.last_seen ? 'Last reading ' + new Date(d.last_seen).toLocaleString() : 'No readings received yet';
 }
 function drawChart(rows) {
   $('chartEmpty').hidden = rows.length > 0;
-  const labels = rows.map(r => new Date(r.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+  if (typeof Chart === 'undefined') {
+    $('chartEmpty').hidden = false;
+    $('chartEmpty').textContent = 'Chart library unavailable. Reload to retry.';
+    return;
+  }
+  const minutes = Number($('range').value);
+  const end = Date.now();
+  const start = end - minutes * 60000;
+  const format = new Intl.DateTimeFormat(undefined, minutes === 10080
+    ? { month: 'short', day: 'numeric' }
+    : { weekday: minutes === 1440 ? 'short' : undefined, hour: '2-digit', minute: '2-digit' });
+  const axis = {
+    type: 'linear', min: start, max: end,
+    afterBuildTicks(scale) {
+      const divisions = minutes === 10080 ? 7 : minutes === 15 ? 5 : 6;
+      scale.ticks = Array.from({length: divisions + 1}, (_, i) => ({value: start + (end - start) * i / divisions}));
+    },
+    ticks: { callback: value => format.format(value), maxRotation: 45 },
+  };
   if (!chart) {
     chart = new Chart($('chart'), {
       type: 'line',
-      data: { labels, datasets: [
+      data: { datasets: [
         { label: 'Power (W)', data: [], borderColor: '#0E5A63', backgroundColor: 'rgba(14,90,99,.12)', fill: true, pointRadius: 0, tension: .25, yAxisID: 'y' },
         { label: 'Voltage (V)', data: [], borderColor: '#D68A00', pointRadius: 0, borderDash: [5, 4], tension: .25, yAxisID: 'y1' }] },
       options: { animation: false, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+        plugins: { tooltip: { callbacks: {
+          title: items => new Date(items[0].parsed.x).toLocaleString(),
+        } } },
         scales: { y: { title: { display: true, text: 'Watts' }, beginAtZero: true }, y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Volts' } },
-                  x: { ticks: { maxTicksLimit: 8 } } } },
+                  x: axis } },
     });
   }
-  chart.data.labels = labels;
-  chart.data.datasets[0].data = rows.map(r => r.power);
-  chart.data.datasets[1].data = rows.map(r => r.voltage);
+  chart.options.scales.x = axis;
+  const averaged = deviceId <= demoId && minutes >= 1440;
+  for (const [index, field] of ['power', 'voltage'].entries()) {
+    const dataset = chart.data.datasets[index];
+    dataset.label = (averaged ? 'Average ' : '') + (index ? 'Voltage (V)' : 'Power (W)');
+    dataset.pointRadius = rows.length < 20 ? 3 : 0;
+    const gap = Math.max(60000, minutes * 60000 / 100);
+    dataset.segment = { borderColor: ctx => ctx.p1.parsed.x - ctx.p0.parsed.x > gap ? 'transparent' : dataset.borderColor };
+    dataset.fill = false;
+    dataset.data = rows.map(r => ({ x: new Date(r.ts).getTime(), y: r[field] }));
+  }
   chart.update();
 }
 $('range').addEventListener('change', refresh);
 
 /* ---------- alerts ---------- */
-const alertText = a => a.kind === 'power'
+function alertText(a) {
+  const device = $('deviceSelect').querySelector('option[value="' + a.device_id + '"]');
+  const name = device ? device.textContent : 'Device ' + a.device_id;
+  return esc(name) + ' — ' + (a.kind === 'power'
   ? `Power reached ${fmt(a.value)} W, above your ${fmt(a.limit)} W limit.`
-  : `Energy today reached ${fmt(a.value)} Wh, above your ${fmt(a.limit)} Wh limit.`;
+  : `Energy today reached ${fmt(a.value)} Wh, above your ${fmt(a.limit)} Wh limit.`);
+}
 async function loadBanner() {
   try {
     const open = (await api('/alerts')).filter(a => !a.acknowledged);
