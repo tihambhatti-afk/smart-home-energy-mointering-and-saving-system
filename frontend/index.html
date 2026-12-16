@@ -184,6 +184,9 @@ async function authenticate(kind) {
 $('authForm').addEventListener('submit', e => { e.preventDefault(); authenticate('login'); });
 $('registerBtn').addEventListener('click', () => { if ($('authForm').reportValidity()) authenticate('register'); });
 function logout() {
+  deviceId = null;
+  $('keyBox').replaceChildren();
+  $('keyBox').hidden = true;
   token = null; localStorage.removeItem('ww_token'); clearInterval(timer);
   $('appView').hidden = true; $('authView').hidden = false;
 }
@@ -208,15 +211,21 @@ document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click',
 }));
 
 /* ---------- devices ---------- */
+const demoId = 0;
+function selectDevice(id) {
+  deviceId = id;
+  $('deviceSelect').value = id;
+  $('delDeviceBtn').hidden = id === demoId;
+}
 async function loadDevices() {
   const list = await api('/devices');
   const sel = $('deviceSelect');
   sel.innerHTML = list.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
-  if (!list.length) { deviceId = null; return; }
-  deviceId = list.some(d => d.id == deviceId) ? deviceId : list[0].id;
-  sel.value = deviceId;
+  sel.add(new Option('Demo device (simulated)', demoId));
+  const selected = deviceId === demoId || list.some(d => d.id === deviceId);
+  selectDevice(selected ? deviceId : (list[0]?.id ?? demoId));
 }
-$('deviceSelect').addEventListener('change', e => { deviceId = +e.target.value; refresh(); });
+$('deviceSelect').addEventListener('change', e => { selectDevice(+e.target.value); refresh(); });
 $('addDeviceBtn').addEventListener('click', async () => {
   const name = $('newDeviceName').value.trim();
   if (!name) return $('newDeviceName').focus();
@@ -235,16 +244,53 @@ $('delDeviceBtn').addEventListener('click', async () => {
 });
 
 /* ---------- live view ---------- */
+function demoData(minutes) {
+  const now = Date.now();
+  const duration = minutes * 60000;
+  const count = Math.min(360, duration / 3000);
+  const history = [];
+  // Integrate the same two load cycles used for the instantaneous power.
+  const cycles = [[4, 37], [2, 311]];
+  function wattHours(start) {
+    let joules = 11 * (now - start) / 1000;
+    for (const [amplitude, scale] of cycles) {
+      joules += amplitude * scale * (Math.cos(start / 1000 / scale) - Math.cos(now / 1000 / scale));
+    }
+    return joules / 3600;
+  }
+  for (let i = 0; i <= count; i++) {
+    const ts = now - duration * (1 - i / count);
+    let power = 11;
+    for (const [amplitude, scale] of cycles) {
+      power += amplitude * Math.sin(ts / 1000 / scale);
+    }
+    const voltage = 12 - power * 0.012;
+    history.push({ ts, voltage, current: power / voltage, power });
+  }
+  const midnight = new Date(now).setUTCHours(0, 0, 0, 0);
+  const today = wattHours(midnight);
+  const total = wattHours(midnight - 7 * 86400000);
+  const cost = wh => wh * cfg.tariff_per_kwh / 1000;
+  return [{
+    device: { online: true, last_seen: now, total_energy_wh: total },
+    reading: history.at(-1), energy_today_wh: today, cost_today: cost(today),
+    cost_total: cost(total), currency: cfg.currency,
+  }, history];
+}
+
 const fmt = (n, d = 2) => (n == null ? '--' : Number(n).toFixed(d));
 async function refresh() {
   if (!token) return;
   loadBanner();
-  if (!deviceId) { setStatus(null); return drawChart([]); }
+  if (deviceId === null) { setStatus(null); return drawChart([]); }
+  const selected = deviceId;
+  const minutes = Number($('range').value);
   try {
-    const [L, hist] = await Promise.all([
+    const [L, hist] = selected === demoId ? demoData(minutes) : await Promise.all([
       api(`/devices/${deviceId}/latest`),
-      api(`/devices/${deviceId}/readings?from=${new Date(Date.now() - $('range').value * 60000).toISOString()}`),
+      api(`/devices/${deviceId}/readings?from=${new Date(Date.now() - minutes * 60000).toISOString()}`),
     ]);
+    if (deviceId !== selected || !token) return;
     setStatus(L.device);
     const r = L.reading, cur = L.currency;
     $('vVal').textContent = r ? fmt(r.voltage) + ' V' : '--';
@@ -265,6 +311,12 @@ async function refresh() {
 }
 function setStatus(d) {
   const p = $('statusPill');
+  if (deviceId === demoId) {
+    p.textContent = 'Simulated';
+    p.className = 'pill on';
+    $('lastSeen').textContent = 'Preview only. Readings are unsaved and alerts are off.';
+    return;
+  }
   if (!d) { p.textContent = 'No device'; p.className = 'pill'; $('lastSeen').textContent = 'Add a device to begin.'; return; }
   p.textContent = d.online ? 'Online' : 'Offline'; p.className = 'pill ' + (d.online ? 'on' : 'off');
   $('lastSeen').textContent = d.last_seen ? 'Last reading ' + new Date(d.last_seen).toLocaleTimeString() : 'No readings received yet';
