@@ -28,21 +28,53 @@ FR-01/02 sensor + P=VxI (firmware, `services.ingest_reading`) | FR-03 Wh integra
 
 ## Run locally
 
-```bash
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -r requirements-dev.txt
-cp .env.example .env   # then: export the variables, or set them in your shell
-export ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='ChangeMe123!'
-uvicorn app.main:app --reload
+On Windows PowerShell with Python 3.12 installed:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
-Open http://localhost:8000 (dashboard) and http://localhost:8000/docs (API docs).
 
-1. Create an account, click **Add device**, copy the API key (shown once).
-2. No hardware yet? Run the simulator:
-   `python tools/simulator.py --url http://localhost:8000 --key dev_XXXX --interval 2 --spike`
-3. Under **Tariff and limits** set a price and a power limit to see alerts.
+On macOS or Linux, use `.venv/bin/python` for the last two commands. Open
+http://localhost:8000 for the dashboard and http://localhost:8000/docs for the API.
+Register an account to use the dashboard. The app creates a local SQLite database at startup.
 
-Run tests: `pytest -v`. Or full stack with Postgres: `docker compose up --build`.
+Run the tests with `.\.venv\Scripts\python.exe -m pytest -v` in PowerShell.
+To run the app with Postgres, use `docker compose up --build`.
+
+## Built-in demo
+
+Sign in and open the live dashboard. Accounts without hardware automatically see
+**Demo device (simulated)**. You can also select it from the device menu. The browser
+generates sample history and updates the gauge and costs every three seconds.
+Use **Add demo device** to simulate another load. Demo names are stored per account
+in this browser. Simulated readings do not trigger alerts. Use **Add device** for
+an ESP32 or a simulator that sends readings to the API.
+
+## Send simulated readings to the database
+
+1. Sign in to the dashboard you want to use, click **Add device**, and copy the new device key. The dashboard shows it once.
+2. In a separate PowerShell terminal, enter the key and send a single reading to verify the connection.
+
+   ```powershell
+   $env:SIMULATOR_DEVICE_KEY = Read-Host 'Device API key'
+   .\.venv\Scripts\python.exe tools/simulator.py --url http://localhost:8000 --once
+   ```
+
+   For the deployed app, replace the URL with `https://smart-energy-monitor-production.up.railway.app`.
+   Use a key created on that same dashboard. An HTTP 401 response means the API rejected the key.
+3. Remove `--once` to send a reading every two seconds. Keep the terminal open while watching the selected device on the dashboard. Add `--spike` and set a power limit under **Tariff and limits** to demo alerts.
+
+The simulator uses Python's standard library and can run with any Python 3.12 installation.
+
+### Keep the simulator running on Railway
+
+The web service serves the dashboard and accepts readings. For continuous simulated
+readings, deploy this repo as a separate Railway service with start command
+`python tools/simulator.py`. Set `SIMULATOR_URL` to the web service's base URL and
+`SIMULATOR_DEVICE_KEY` to the key for the device you created there. The simulator
+service needs no public domain. [Railway start command docs](https://docs.railway.com/deployments/start-command)
 
 ## Deploy to a live server (Render, free tier)
 
@@ -51,7 +83,7 @@ Run tests: `pytest -v`. Or full stack with Postgres: `docker compose up --build`
 3. After the build, open your `https://<name>.onrender.com` URL. Add a device and copy its key.
 4. Flash the ESP32: copy `firmware/esp32_energy_monitor/config.h.example` to `config.h`, set Wi-Fi, `SERVER_HOST` and `API_KEY`, and upload with the Arduino IDE (install the *Adafruit INA219* library).
 
-Free instances sleep when idle, so open the URL a minute before a demo. Railway, Fly.io or any VPS with Docker works the same way.
+Free instances can sleep when idle, so open the URL a minute before a demo.
 
 ## Security notes
 
